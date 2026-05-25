@@ -9,9 +9,12 @@ Generation) workflows.
 from langchain_community.document_loaders import FileSystemBlobLoader
 from langchain_community.document_loaders.generic import GenericLoader
 from langchain_community.document_loaders.parsers.pdf import PyMuPDFParser
+from langchain_core.documents import Document
+
+from logger import log_error, log_info, log_success
 
 
-async def data_load(path: str):
+async def data_load(path: str) -> list[Document]:
     """Load and parse all PDF documents from a specified directory.
 
     Asynchronously loads all PDF files from the given directory path and converts
@@ -21,15 +24,22 @@ async def data_load(path: str):
         path (str): The directory path containing PDF files to load.
 
     Returns:
-        list: A list of LangChain Document objects parsed from the PDF files.
+        list[Document]: A list of LangChain Document objects parsed from the PDF files.
 
     """
-    loader = GenericLoader(
-        blob_loader=FileSystemBlobLoader(path=path, glob="*.pdf"),
-        blob_parser=PyMuPDFParser(mode="single"),
-    )
-    docs = [doc async for doc in loader.alazy_load()]
-    return docs
+    try:
+        log_info(f"Data Loader: Starting to load PDFs from {path}")
+        loader = GenericLoader(
+            blob_loader=FileSystemBlobLoader(path=path, glob="*.pdf"),
+            blob_parser=PyMuPDFParser(mode="single"),
+        )
+        docs = [doc async for doc in loader.alazy_load()]
+        log_success(f"Data Loader: Successfully loaded {len(docs)} documents.")
+        return docs
+    except Exception as e:
+        log_error(f"Data Loader: Failed to load documents from {path} - {e}")
+        return []
+
 
 # # Test Loader
 # async def main():

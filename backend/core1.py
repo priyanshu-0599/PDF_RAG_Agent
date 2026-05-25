@@ -1,30 +1,36 @@
-"""RAG pipeline using LangGraph agent with Chroma and Ollama."""
+"""RAG pipeline using LangGraph agent with AstraDB and NVIDIA AI Endpoints."""
 
 import os
 from collections.abc import AsyncGenerator
 
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
 from langchain.tools import tool
-from langchain_chroma.vectorstores import Chroma
-from langchain_ollama.embeddings import OllamaEmbeddings
+from langchain_nvidia_ai_endpoints.chat_models import ChatNVIDIA
 
-embeddings_model = OllamaEmbeddings(
-    model=os.environ["OLLAMA_EMBEDDING_MODEL"],
-    dimensions=2048,
-    validate_model_on_init=True,
+from logger import log_error
+
+from .vector_store import get_vector_store
+
+# Initialize vector store singleton
+vector_store = get_vector_store()
+
+# Initialize ChatNVIDIA model
+model = ChatNVIDIA(
+    model=os.environ["NVIDIA_CHAT_MODEL"],
+    temperature=0.1,
+    top_p=1.0,
+    max_completion_tokens=16384,
+    seed=42,
+    model_kwargs={
+        "chat_template_kwargs": {"thinking": True, "reasoning_effort": "high"},
+        "presence_penalty": 0.1,
+    },
 )
-vector_store = Chroma(
-    collection_name=os.environ["CHROMA_DB_COLLECTION_NAME"],
-    embedding_function=embeddings_model,
-    persist_directory=os.environ["EMBEDDING_PERSISTENT_DIRECTORY"],
-)
-model = init_chat_model(model=os.environ["OLLAMA_LLM_MODEL"], model_provider="ollama")
 
 AGENT_STREAM_EVENTS_VERSION = "v2"
 
 
-@tool(response_format="content_and_artifact")  # ✅ now returns correct tuple
+@tool(response_format="content_and_artifact")
 async def retrieve_context(query: str, k: int = 4):
     """Retrieve relevant documentation from the vector store.
 
@@ -32,12 +38,12 @@ async def retrieve_context(query: str, k: int = 4):
         query: The user's question.
         k: The number of most relevant documents to retrieve.
 
-
     Returns:
         Tuple of (summary string, list of Document objects) for content_and_artifact format.
         The list contains LangChain Document objects representing the retrieved documents.
 
     """
+    # Note: AstraDBVectorStore asimilarity_search is used here
     retrieved_docs = await vector_store.asimilarity_search(query, k=k)
 
     def format_doc_context(doc):
@@ -47,7 +53,7 @@ async def retrieve_context(query: str, k: int = 4):
     return serialized, retrieved_docs
 
 
-async def run_llm(query: str) -> AsyncGenerator[dict, None]:  # noqa: UP043
+async def run_llm(query: str, chat_history: list[dict] | None = None) -> AsyncGenerator[dict, None]:
     """Run the RAG pipeline to answer a query using retrieved documentation.
 
     Streams results as they are generated, including intermediate tool calls
@@ -55,6 +61,7 @@ async def run_llm(query: str) -> AsyncGenerator[dict, None]:  # noqa: UP043
 
     Args:
         query: The user's question
+        chat_history: List of previous chat messages for conversational context.
 
     Yields:
         Dictionary events containing:
@@ -65,7 +72,7 @@ async def run_llm(query: str) -> AsyncGenerator[dict, None]:  # noqa: UP043
 
     """
     system_prompt = (
-        "You are a helpful AI assistant that answers questions about LangChain documentation. "
+        "You are a helpful AI assistant that answers questions based on retrieved documentation. "
         "You have access to a tool that retrieves relevant documentation. "
         "Use the tool to find relevant information before answering questions. "
         "Always cite the sources you use in your answers. "
@@ -73,89 +80,60 @@ async def run_llm(query: str) -> AsyncGenerator[dict, None]:  # noqa: UP043
     )
     agent = create_agent(model, tools=[retrieve_context], system_prompt=system_prompt)
 
+    # Sliding window: keep last 6 messages (3 rounds) from HISTORY
+    # Note: UI appends current prompt to chat_history before calling this,
+    # so we slice [:-1] to get only the previous messages.
+    history = chat_history[:-1][-6:] if chat_history else []
+
+    # Clean history to only include role and content for the agent
+    cleaned_history = [
+        {"role": msg["role"], "content": msg["content"]} for msg in history
+    ]
+
     # Stream events from the agent
-    messages = [{"role": "user", "content": query}]
+    messages = [*cleaned_history, {"role": "user", "content": query}]
     context_docs = []
     full_answer = ""
 
-    async for event in agent.astream_events(
-        {"messages": messages}, version=AGENT_STREAM_EVENTS_VERSION
-    ):
-        event_type = event.get("event", "")
-        # ✅ correct event name: on_tool_start
-        if event_type == "on_tool_start":
-            yield {
-                "type": "tool_call",
-                "tool_name": event.get("name"),  # ✅ name is top-level
-                "tool_input": event.get("data", {}).get("input"),  # ✅ correct path
-            }
-
-        # ✅ correct event name: on_tool_end
-        elif event_type == "on_tool_end":
-            tool_output = event.get("data", {}).get("output")
-            if isinstance(tool_output, tuple) and len(tool_output) == 2:
-                # tool returns (content, artifact) — artifact is the docs list
-                if hasattr(tool_output, "artifact") and isinstance(
-                    tool_output.artifact,  # type: ignore
-                    list,
-                ):
-                    context_docs.extend(
-                        tool_output.artifact  # type: ignore
-                    )  # ✅ preferred way to access artifact
-                # Fallback if artifact is not accessed via attribute
-                elif isinstance(tool_output[1], list) and all(
-                    hasattr(doc, "page_content") for doc in tool_output[1]
-                ):
-                    context_docs.extend(tool_output[1])  # ✅ fallback to tuple index
-            yield {
-                "type": "tool_result",
-                "result": f"Retrieved {len(context_docs)} documents from vector store.",
-            }
-
-        # ✅ correct event name: on_chat_model_stream
-        elif event_type == "on_chat_model_stream":
-            # Only stream chunks from the agent node, not tool nodes
-            # node = event.get("metadata", {}).get("langgraph_node", "")
-            # if node == "agent":  # ✅ filters to only the answer-generation step
-            chunk = event.get("data", {}).get("chunk")
-            content = chunk.content if chunk else ""
-            if content:
-                full_answer += content
+    try:
+        async for event in agent.astream_events(
+            {"messages": messages}, version=AGENT_STREAM_EVENTS_VERSION
+        ):
+            event_type = event.get("event", "")
+            if event_type == "on_tool_start":
                 yield {
-                    "type": "answer_chunk",
-                    "chunk": content,
-                    "answer": full_answer,
+                    "type": "tool_call",
+                    "tool_name": event.get("name"),
+                    "tool_input": event.get("data", {}).get("input"),
                 }
+
+            elif event_type == "on_tool_end":
+                tool_output = event.get("data", {}).get("output")
+                if isinstance(tool_output, tuple) and len(tool_output) == 2:
+                    # artifact is the docs list
+                    if isinstance(tool_output[1], list):
+                        context_docs.extend(tool_output[1])
+                yield {
+                    "type": "tool_result",
+                    "result": f"Retrieved {len(context_docs)} documents from vector store.",
+                }
+
+            elif event_type == "on_chat_model_stream":
+                chunk = event.get("data", {}).get("chunk")
+                content = chunk.content if chunk else ""
+                if content:
+                    full_answer += content
+                    yield {
+                        "type": "answer_chunk",
+                        "chunk": content,
+                        "answer": full_answer,
+                    }
+    except Exception as e:
+        log_error(f"Error in streaming RAG agent: {e!s}")
+        raise
 
     yield {
         "type": "final_answer",
         "answer": full_answer,
         "context": context_docs,
     }
-
-
-# if __name__ == "__main__":
-
-#     async def main():
-#         query = "What are deep agents?"
-#         print(f"Query: {query}\n")
-
-#         async for event in run_llm(query):
-#             event_type = event.get("type")
-
-#             if event_type == "tool_call":
-#                 print(f"🔧 Tool Call: {event.get('tool_name')}")
-#                 print(f"   Input: {event.get('tool_input')}\n")
-
-#             elif event_type == "tool_result":
-#                 print("✓ Tool Result received\n")
-
-#             elif event_type == "answer_chunk":
-#                 print(event.get("chunk"), end="", flush=True)
-
-#             elif event_type == "final_answer":
-#                 print(
-#                     f"\n\n📚 Context Documents: {len(event.get('context', []))} sources retrieved"
-#                 )
-
-#     asyncio.run(main())

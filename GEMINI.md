@@ -1,6 +1,6 @@
 # PDF RAG Agents - Gemini Context
 
-A Retrieval-Augmented Generation (RAG) system for intelligent querying of PDF documents using LangChain, ChromaDB, Ollama, and Streamlit.
+A Retrieval-Augmented Generation (RAG) system for intelligent querying of PDF documents using LangChain, AstraDB, NVIDIA AI Endpoints, and Streamlit.
 
 ## 🛠 Foundational Mandates
 
@@ -15,11 +15,11 @@ A Retrieval-Augmented Generation (RAG) system for intelligent querying of PDF do
 - `main.py`: Streamlit frontend (Sync).
 - `backend/core.py`: Synchronous RAG agent (Streamlit-compatible).
 - `backend/core1.py`: Asynchronous streaming agent (LangGraph-based).
-- `backend/vector_store.py`: Centralized ChromaDB & Embedding initialization.
+- `backend/vector_store.py`: Centralized AstraDB & NVIDIA Embedding initialization.
 
 ### Critical Known Issues
-- **Chunk Size Inconsistency**: `constants.py` (4000/200) vs `ingestion_pipeline.py` (500/50). Align these when modifying ingestion logic.
-- **UI Gap**: `core1.py` (streaming) is not yet integrated into the Streamlit UI.
+- **Chunk Size Configuration**: Configuration is now centralized in `ingestion_pipeline.py` via environment variables.
+- **UI Integration**: `backend/core1.py` (streaming) is now aligned with AstraDB but still needs frontend integration in `main.py`.
 
 ## 📚 Documentation Index
 

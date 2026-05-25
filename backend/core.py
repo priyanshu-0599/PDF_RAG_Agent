@@ -1,22 +1,39 @@
-"""RAG pipeline using LangGraph agent with Chroma and Ollama."""
+"""RAG pipeline using LangGraph agent with AstraDB and NVIDIA AI Endpoints."""
 
 import os
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
 from langchain.messages import ToolMessage
 from langchain.tools import tool
+from langchain_core.documents import Document
+from langchain_nvidia_ai_endpoints.chat_models import ChatNVIDIA
+
+from logger import log_error, log_info
 
 from .vector_store import get_vector_store
 
 load_dotenv()
 vector_store = get_vector_store()
-model = init_chat_model(model=os.environ["OLLAMA_LLM_MODEL"], model_provider="ollama")
+nvidia_chat_model = os.getenv("NVIDIA_CHAT_MODEL")
+if not nvidia_chat_model:
+    log_error("Environment variable NVIDIA_CHAT_MODEL is not set.")
+    raise ValueError("NVIDIA_CHAT_MODEL environment variable is required.")
+llm = ChatNVIDIA(
+    model=nvidia_chat_model,
+    temperature=0.1,
+    top_p=1.0,
+    max_completion_tokens=16384,
+    seed=42,
+    model_kwargs={
+        "chat_template_kwargs": {"thinking": True, "reasoning_effort": "high"},
+        "presence_penalty": 0.1,
+    },
+)
 
 
 @tool(response_format="content_and_artifact")
-def retrieve_context(query: str, k: int = 4):
+def retrieve_context(query: str, k: int = 4) -> tuple[str, list[Document]]:
     """Retrieve relevant documentation from the vector store.
 
     Args:
@@ -31,6 +48,8 @@ def retrieve_context(query: str, k: int = 4):
     retrieved_docs = vector_store.as_retriever(
         search_type="mmr", search_kwargs={"k": k}
     ).invoke(query)
+
+    log_info(f"Retrieved {len(retrieved_docs)} documents")
 
     def format_doc_context(doc):
         return f"Source: {doc.metadata.get('source', 'Unknown')} \n\nContent: {doc.page_content}"
@@ -47,14 +66,15 @@ system_prompt = (
     "If you cannot find the answer in the retrieved documentation, say so."
 )
 
-agent = create_agent(model, tools=[retrieve_context], system_prompt=system_prompt)
+agent = create_agent(llm, tools=[retrieve_context], system_prompt=system_prompt)
 
 
-def run_llm(query: str):
+def run_llm(query: str, chat_history: list[dict] | None = None):
     """Run the RAG pipeline to answer a query using retrieved documentation.
 
     Args:
         query: The user's question
+        chat_history: List of previous chat messages for conversational context.
 
     Returns:
         Dictionary events containing:
@@ -62,14 +82,32 @@ def run_llm(query: str):
         -- context: List of retrieved documents (in final_answer event)
 
     """
-    response = agent.invoke({"messages": [{"role": "user", "content": query}]})
-    context_docs = []
-    full_answer = response["messages"][-1].content
-    for message in response["messages"]:
-        if isinstance(message, ToolMessage) and hasattr(message, "artifact"):
-            if isinstance(message.artifact, list):
-                context_docs.extend(message.artifact)
-    return {"answer": full_answer, "context": context_docs}
+    # Sliding window: keep last 6 messages (3 rounds) from HISTORY
+    # Note: UI appends current prompt to chat_history before calling this,
+    # so we slice [:-1] to get only the previous messages.
+    history = chat_history[:-1][-6:] if chat_history is not None else []  # Keep last 6 messages to prevent history drift
+
+    # Clean history to only include role and content for the agent
+    cleaned_history = [
+        {"role": msg["role"], "content": msg["content"]} for msg in history
+    ]
+
+    messages = [*cleaned_history, {"role": "user", "content": query}]
+
+    try:
+        response = agent.invoke({"messages": messages})
+
+        context_docs = []
+        full_answer = response["messages"][-1].content
+        for message in response["messages"]:
+            if isinstance(message, ToolMessage) and hasattr(message, "artifact"):
+                if isinstance(message.artifact, list):
+                    context_docs.extend(message.artifact)
+        return {"answer": full_answer, "context": context_docs}
+    except Exception as e:
+        log_error(f"Error in synchronous RAG agent: {e!s}")
+        raise
+
 
 
 # def main():

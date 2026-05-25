@@ -1,10 +1,14 @@
 # Key Files & Directories
 
-- `main.py`: Streamlit application entry point.
-- `backend/`: Core RAG logic and vector store configuration.
-- `ingestion_pipeline.py`: Script to process and index PDF documents.
-- `data_loader.py`: PDF parsing utilities using PyMuPDF.
-- `logger.py`: Colored console logging utilities.
-- `constants.py`: Configuration constants (Note: currently inconsistent with `ingestion_pipeline.py`).
+- `main.py`: Streamlit application entry point (Multi-page navigation).
+- `chatbot_ui.py`: Logic and UI for the chat interface page.
+- `ingestion_ui.py`: Logic and UI for the document upload and ingestion page.
+- `backend/`: Core RAG logic and centralized vector store configuration.
+  - `core.py`: Synchronous RAG agent implementation.
+  - `core1.py`: Asynchronous streaming agent implementation (LangGraph).
+  - `vector_store.py`: Singleton factory for NVIDIA embeddings and AstraDB connection.
+- `ingestion_pipeline.py`: Asynchronous script to process and index PDF documents into AstraDB.
+- `data_loader.py`: Asynchronous PDF parsing utilities using PyMuPDF.
+- `logger.py`: Custom colored console logging utilities.
 - `PDFs/`: Default directory for source documents.
-- `embeddings_chroma/`: Default persistence directory for ChromaDB.
+- `.env`: Environment variables for NVIDIA and AstraDB (not committed).

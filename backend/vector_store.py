@@ -1,39 +1,52 @@
 """Shared vector store and embeddings model initialization."""
 
 import os
+from functools import lru_cache
 
 from dotenv import load_dotenv
-from langchain_chroma.vectorstores import Chroma
-from langchain_ollama.embeddings import OllamaEmbeddings
+from langchain_astradb.vectorstores import AstraDBVectorStore
+from langchain_nvidia_ai_endpoints.embeddings import NVIDIAEmbeddings
+
+from logger import log_info, log_success
 
 load_dotenv()
+DIMENSIONS = 2048  # Default dimensions for NVIDIA embeddings
 
-
-def get_embeddings_model():
-    """Get the Ollama embeddings model."""
-    dimensions = int(os.environ.get("OLLAMA_EMBEDDING_DIMENSIONS", 2048))
-    return OllamaEmbeddings(
-        model=os.environ["OLLAMA_EMBEDDING_MODEL"],
-        dimensions=dimensions,
-        validate_model_on_init=True,
+@lru_cache
+def get_embeddings_model() -> NVIDIAEmbeddings:
+    """Get the NVIDIA embeddings model as a singleton."""
+    log_info("Initializing NVIDIA Embeddings model...")
+    model = NVIDIAEmbeddings(
+        model=os.environ["NVIDIA_EMBEDDING_MODEL"],
+        dimensions=DIMENSIONS,
     )
+    log_success("NVIDIA Embeddings model initialized.")
+    return model
 
 
-def get_vector_store():
-    """Get the Chroma vector store instance."""
-    return Chroma(
-        collection_name=os.environ["CHROMA_DB_COLLECTION_NAME"],
-        embedding_function=get_embeddings_model(),
-        persist_directory=os.environ["EMBEDDING_PERSISTENT_DIRECTORY"],
+@lru_cache
+def get_vector_store() -> AstraDBVectorStore:
+    """Get the AstraDB vector store instance as a singleton."""
+    log_info(
+        f"Connecting to AstraDB collection: {os.environ['ASTRA_DB_COLLECTION_NAME']}..."
     )
+    vector_store = AstraDBVectorStore(
+        collection_name=os.environ["ASTRA_DB_COLLECTION_NAME"],
+        embedding=get_embeddings_model(),
+        api_endpoint=os.environ["ASTRA_DB_API_ENDPOINT"],
+        token=os.environ["ASTRA_DB_APPLICATION_TOKEN"],
+    )
+    log_success("Connected to AstraDB vector store.")
+    return vector_store
 
 
 # Validate required environment variables
 required_env_vars = [
-    "OLLAMA_EMBEDDING_MODEL",
-    "OLLAMA_LLM_MODEL",
-    "CHROMA_DB_COLLECTION_NAME",
-    "EMBEDDING_PERSISTENT_DIRECTORY",
+    "NVIDIA_EMBEDDING_MODEL",
+    "NVIDIA_CHAT_MODEL",
+    "ASTRA_DB_COLLECTION_NAME",
+    "ASTRA_DB_API_ENDPOINT",
+    "ASTRA_DB_APPLICATION_TOKEN",
     "PDF_DIRECTORY",
 ]
 
